@@ -174,6 +174,9 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
     private val bookHighlightRepository = BookHighlightRepository(ComicDatabase.getInstance(application).bookHighlightDao())
     private val bookHighlightMutationMutex = Mutex()
     private val publicationImporters = PublicationImportRegistry()
+    /** Espelho das preferências globais. Abrir ou fechar um documento parte daqui, nunca do estado do documento anterior. */
+    private var globalReadingDirection: ReadingDirection = ReadingDirection.LEFT_TO_RIGHT
+    private var globalGuidedModeEnabled: Boolean = true
     private val _libraryItems = MutableStateFlow<List<LibraryComicUi>>(emptyList())
     val libraryItems: StateFlow<List<LibraryComicUi>> = _libraryItems.asStateFlow()
 
@@ -237,6 +240,8 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
             val direction = preferences[ReadingDirectionPreference]
                 ?.let { value -> runCatching { ReadingDirection.valueOf(value) }.getOrNull() }
                 ?: ReadingDirection.LEFT_TO_RIGHT
+            globalReadingDirection = direction
+            globalGuidedModeEnabled = preferences[GuidedModePreference] ?: true
             val displayMode = preferences[PageDisplayModePreference]
                 ?.let { value -> runCatching { PageDisplayMode.valueOf(value) }.getOrNull() }
                 ?: PageDisplayMode.AUTOMATIC
@@ -544,6 +549,8 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                         pageCount = publication.chapters.size,
                         pageIndex = chapterIndex,
                         lastReadPage = chapterIndex,
+                        readingDirection = globalReadingDirection,
+                        guidedModeEnabled = globalGuidedModeEnabled,
                         libraryStyleId = _state.value.libraryStyleId,
                         readerCanvasBackgroundId = background.id,
                         publicationFormatId = publication.formatId,
@@ -608,10 +615,10 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 }.getOrDefault(emptyList())
                 val guidedModeForDocument = if (comic.format == ComicFormat.PDF) {
                     savedPreferences[booleanPreferencesKey("$GuidedModeDocumentPrefix${comic.id}")] ?: false
-                } else _state.value.guidedModeEnabled
+                } else globalGuidedModeEnabled
                 preferredRegionIndex = comic.lastRegionId?.let { regionId ->
                     val saved = analysisStore.read(fingerprint, OrtBubbleDetector.VERSION, page).orEmpty()
-                    GuidedPage(saved).orderedRegions(_state.value.readingDirection).indexOfFirst { it.id == regionId }
+                    GuidedPage(saved).orderedRegions(globalReadingDirection).indexOfFirst { it.id == regionId }
                 }?.takeIf { it >= 0 } ?: 0
                 getApplication<Application>().readerPreferences.edit {
                     it[LastDocumentUri] = comic.sourceUri ?: Uri.fromFile(file).toString()
@@ -633,7 +640,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                     libraryStyleId = _state.value.libraryStyleId,
                     readerCanvasBackgroundId = _state.value.readerCanvasBackgroundId,
                     guidedModeEnabled = guidedModeForDocument,
-                    readingDirection = _state.value.readingDirection,
+                    readingDirection = globalReadingDirection,
                     pageDisplayMode = comicDisplayMode,
                     separateCover = comicSeparateCover,
                     panoramasAlone = comicPanoramasAlone,
@@ -751,7 +758,8 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
             lastReadPage = current.pageIndex.takeIf { current.title != null } ?: current.lastReadPage,
             libraryStyleId = current.libraryStyleId,
             readerCanvasBackgroundId = current.readerCanvasBackgroundId,
-            guidedModeEnabled = current.guidedModeEnabled,
+            readingDirection = globalReadingDirection,
+            guidedModeEnabled = globalGuidedModeEnabled,
         )
     }
 
@@ -1322,6 +1330,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 _state.value = _state.value.copy(isAnalyzing = false, isAnalyzingCurrentPage = false)
             }
         } else {
+            globalGuidedModeEnabled = enabled
             viewModelScope.launch {
                 getApplication<Application>().readerPreferences.edit { it[GuidedModePreference] = enabled }
             }
@@ -1329,6 +1338,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setReadingDirection(direction: ReadingDirection) {
+        globalReadingDirection = direction
         val current = _state.value
         val currentRegionId = current.guidedRegions.getOrNull(current.activeRegionIndex)?.id
         val reordered = GuidedPage(current.guidedRegions).orderedRegions(direction)
