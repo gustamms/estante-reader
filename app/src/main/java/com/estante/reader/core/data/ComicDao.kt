@@ -74,6 +74,9 @@ interface ComicDao {
     @Query("UPDATE comic_publications SET coverPageIndex = :pageIndex, coverPath = :coverPath WHERE id = :id")
     suspend fun updateCover(id: String, pageIndex: Int, coverPath: String?): Int
 
+    @Query("UPDATE comic_publications SET importState = 'FAILED', importError = :reason WHERE importState = 'IMPORTING'")
+    suspend fun failInterruptedImports(reason: String): Int
+
     @Query("DELETE FROM comic_publications WHERE id = :id")
     suspend fun deleteById(id: String): Int
 }

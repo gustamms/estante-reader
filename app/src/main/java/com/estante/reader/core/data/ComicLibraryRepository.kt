@@ -68,6 +68,11 @@ class ComicLibraryRepository(private val dao: ComicDao) {
         dao.markFailed(id, reason.take(MAX_ERROR_LENGTH))
     }
 
+    /** Imports still marked as importing when the process started were interrupted. */
+    suspend fun failInterruptedImports(reason: String) {
+        dao.failInterruptedImports(reason.take(MAX_ERROR_LENGTH))
+    }
+
     suspend fun updateProgress(
         id: String,
         pageIndex: Int,

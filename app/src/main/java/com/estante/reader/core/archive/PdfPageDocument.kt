@@ -25,14 +25,19 @@ class PdfPageDocument private constructor(
     data class TextSearchResult(val pageIndex: Int, val snippet: String, val matches: List<RectF>)
 
     /** Android exposes native PDF text search from API 35; scanned pages need OCR instead. */
-    fun searchText(query: String, maxResults: Int = 40): List<TextSearchResult>? = synchronized(rendererLock) {
+    /** [shouldContinue] is checked before each page so a cancelled search releases the renderer lock. */
+    fun searchText(
+        query: String,
+        maxResults: Int = 40,
+        shouldContinue: () -> Boolean = { true },
+    ): List<TextSearchResult>? = synchronized(rendererLock) {
         check(!closed) { "O PDF já foi fechado." }
         if (Build.VERSION.SDK_INT < 35) return@synchronized null
         val term = query.trim()
         if (term.isEmpty() || maxResults <= 0) return@synchronized emptyList()
         buildList {
             for (index in 0 until documentPageCount) {
-                if (size >= maxResults) break
+                if (size >= maxResults || !shouldContinue()) break
                 val page = renderer.openPage(index)
                 try {
                     val text = page.textContents.joinToString(" ") { it.text }.replace(Regex("\\s+"), " ")

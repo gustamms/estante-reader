@@ -47,8 +47,11 @@ import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -205,7 +208,15 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
     private var openRequestId = 0L
     private var recognitionRequestId = 0L
 
+    /** Document closing outlives the ViewModel: onCleared must still release the native renderer. */
+    private val documentCloseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            // A process that ended mid-import leaves records and staging files behind; fail them so they leave the shelf.
+            libraryRepository.failInterruptedImports("A importação foi interrompida. Importe o arquivo novamente.")
+            File(application.filesDir, "library/imports").deleteRecursively()
+        }
         viewModelScope.launch {
             val attemptedCovers = mutableSetOf<String>()
             libraryRepository.observeLibrary().collect { comics ->
@@ -288,10 +299,10 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
     private fun importComic(uri: Uri) {
         val importId = UUID.randomUUID().toString()
         val app = getApplication<Application>()
-        val displayName = runCatching { displayName(uri) }.getOrDefault("Quadrinho")
-        val title = displayName.substringBeforeLast('.', displayName).ifBlank { "Quadrinho" }
         _state.value = _state.value.copy(isImporting = true, error = null)
         viewModelScope.launch {
+            val displayName = withContext(Dispatchers.IO) { runCatching { displayName(uri) }.getOrDefault("Quadrinho") }
+            val title = displayName.substringBeforeLast('.', displayName).ifBlank { "Quadrinho" }
             var rowCreated = false
             var recordId: String? = null
             var staging: File? = null
@@ -675,10 +686,16 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 closeDocument()
             }
             libraryRepository.remove(id)
-            comic.managedPath?.let { File(it).delete() }
-            comic.coverPath?.let { File(getApplication<Application>().filesDir, it).delete() }
-            File(getApplication<Application>().filesDir, "library/publications/$id").deleteRecursively()
+            withContext(Dispatchers.IO) {
+                val app = getApplication<Application>()
+                comic.managedPath?.let { File(it).delete() }
+                comic.coverPath?.let { File(app.filesDir, it).delete() }
+                File(app.filesDir, "library/publications/$id").deleteRecursively()
+                File(app.cacheDir, "cbr-pages/$id").deleteRecursively()
+                comic.contentHash?.let(analysisStore::clearDocument)
+            }
             getApplication<Application>().readerPreferences.edit { preferences ->
+                preferences.remove(booleanPreferencesKey("panoramas_alone_$id"))
                 preferences.remove(stringPreferencesKey("$BookLocationPrefix$id"))
                 preferences.remove(stringPreferencesKey("$BookFontSizePrefix$id"))
                 preferences.remove(stringPreferencesKey("$BookColumnModePrefix$id"))
@@ -805,7 +822,10 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
         _state.value = _state.value.copy(isSearchingPdfText = true, pdfTextSearchResults = emptyList(), pdfTextSearchError = null)
         pdfSearchJob = viewModelScope.launch {
             try {
-                val results = withContext(Dispatchers.IO) { document.searchText(term) }
+                val results = withContext(Dispatchers.IO) {
+                    val context = currentCoroutineContext()
+                    document.searchText(term, shouldContinue = { context.isActive })
+                }
                 if (requestId == pdfSearchRequestId && sourceUri == uri) {
                     _state.value = _state.value.copy(
                         pdfTextSearchResults = results.orEmpty(),
@@ -1251,7 +1271,6 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
             ReaderSpreadBuilder.forPage(it, current.pageCount, current.separateCover)
         }
         adjacentSpreadsJob?.cancel()
-        pdfSearchJob?.cancel()
         val requestId = pageRequestId
         val pageIndex = current.pageIndex
         _state.value = current.copy(previousSpreadImages = null, nextSpreadImages = null)
@@ -1709,9 +1728,15 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun closePageDocument() {
-        val current = pageDocument
+        val current = pageDocument ?: return
         pageDocument = null
-        runCatching { current?.close() }
+        // PdfRenderer.close waits for in-flight renders; never run that on the main thread.
+        documentCloseScope.launch { runCatching { current.close() } }
+    }
+
+    override fun onCleared() {
+        closePageDocument()
+        super.onCleared()
     }
 
     private suspend fun materializeArchive(uri: Uri, reuseCache: Boolean): MaterializedArchive {

@@ -78,6 +78,11 @@ class PageAnalysisStore(context: Context) {
         }
     }
 
+    /** Removes the cached analysis of a document for every model version. */
+    fun clearDocument(documentFingerprint: String) {
+        File(root, safeKey(documentFingerprint)).deleteRecursively()
+    }
+
     private fun pageFile(documentFingerprint: String, modelVersion: String, pageIndex: Int): File {
         require(pageIndex >= 0)
         val documentKey = safeKey(documentFingerprint)
