@@ -16,6 +16,7 @@ import com.estante.reader.core.archive.PdfPageDocument
 import com.estante.reader.core.archive.PageDocument
 import com.estante.reader.core.archive.PageDocumentFactory
 import com.estante.reader.core.analysis.OrtBubbleDetector
+import com.estante.reader.core.common.runCatchingCancellable
 import com.estante.reader.core.data.ComicDatabase
 import com.estante.reader.core.data.ComicEntity
 import com.estante.reader.core.data.ComicFormat
@@ -47,6 +48,7 @@ import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,6 +59,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -222,9 +225,9 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
             libraryRepository.observeLibrary().collect { comics ->
                 comics.filter { it.format == ComicFormat.EPUB && (it.coverPath == null || !File(application.filesDir, it.coverPath).isFile) }.forEach { book ->
                     if (attemptedCovers.add(book.id)) withContext(Dispatchers.IO) {
-                        runCatching {
+                        runCatchingCancellable {
                             val root = File(application.filesDir, "library/publications/${book.id}")
-                            val cover = com.estante.reader.core.publication.PublicationCoverResolver.find(root) ?: return@runCatching
+                            val cover = com.estante.reader.core.publication.PublicationCoverResolver.find(root) ?: return@runCatchingCancellable
                             val relative = "library/covers/${book.id}.jpg"
                             writeCoverThumbnail(cover.readBytes(), File(application.filesDir, relative))
                             PublicationManifestStore.load(root)?.copy(coverFile = cover)?.let(PublicationManifestStore::save)
@@ -249,16 +252,16 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
             val requestId = openRequestId
             val preferences = getApplication<Application>().readerPreferences.data.first()
             val direction = preferences[ReadingDirectionPreference]
-                ?.let { value -> runCatching { ReadingDirection.valueOf(value) }.getOrNull() }
+                ?.let { value -> runCatchingCancellable { ReadingDirection.valueOf(value) }.getOrNull() }
                 ?: ReadingDirection.LEFT_TO_RIGHT
             globalReadingDirection = direction
             globalGuidedModeEnabled = preferences[GuidedModePreference] ?: true
             val displayMode = preferences[PageDisplayModePreference]
-                ?.let { value -> runCatching { PageDisplayMode.valueOf(value) }.getOrNull() }
+                ?.let { value -> runCatchingCancellable { PageDisplayMode.valueOf(value) }.getOrNull() }
                 ?: PageDisplayMode.AUTOMATIC
             val libraryStyle = LibraryStyle.fromId(preferences[LibraryStylePreference])
             val canvasBackground = ReaderCanvasBackground.fromId(preferences[ReaderCanvasBackgroundPreference])
-            _state.value = _state.value.copy(
+            _state.update { it.copy(
                 readingDirection = direction,
                 pageDisplayMode = displayMode,
                 separateCover = preferences[SeparateCoverPreference] ?: true,
@@ -266,27 +269,27 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 libraryStyleId = libraryStyle.id,
                 readerCanvasBackgroundId = canvasBackground.id,
                 guidedModeEnabled = preferences[GuidedModePreference] ?: true,
-            )
+            ) }
             val savedUri = preferences[LastDocumentUri]?.let(Uri::parse) ?: return@launch
             val savedPage = preferences[LastPageIndex] ?: 0
-            val title = withContext(Dispatchers.IO) { runCatching { displayName(savedUri) }.getOrNull() }
+            val title = withContext(Dispatchers.IO) { runCatchingCancellable { displayName(savedUri) }.getOrNull() }
             withContext(Dispatchers.IO) {
                 if (libraryRepository.findBySourceUri(savedUri) == null) {
                     libraryRepository.migrateLegacyLastRead(savedUri, savedPage, title ?: "Quadrinho")
                 }
             }
             if (requestId == openRequestId && !_state.value.isLoading && _state.value.title == null) {
-                _state.value = _state.value.copy(
+                _state.update { it.copy(
                     lastReadTitle = title ?: "Última leitura",
                     lastReadPage = savedPage,
-                )
+                ) }
             }
         }
     }
 
     fun openDocument(uri: Uri, persistPermission: Boolean = true, startPage: Int = 0) {
         if (persistPermission) {
-            runCatching {
+            runCatchingCancellable {
                 getApplication<Application>().contentResolver.takePersistableUriPermission(
                     uri,
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
@@ -299,9 +302,9 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
     private fun importComic(uri: Uri) {
         val importId = UUID.randomUUID().toString()
         val app = getApplication<Application>()
-        _state.value = _state.value.copy(isImporting = true, error = null)
+        _state.update { it.copy(isImporting = true, error = null) }
         viewModelScope.launch {
-            val displayName = withContext(Dispatchers.IO) { runCatching { displayName(uri) }.getOrDefault("Quadrinho") }
+            val displayName = withContext(Dispatchers.IO) { runCatchingCancellable { displayName(uri) }.getOrDefault("Quadrinho") }
             val title = displayName.substringBeforeLast('.', displayName).ifBlank { "Quadrinho" }
             var rowCreated = false
             var recordId: String? = null
@@ -404,11 +407,11 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 }
                 staging?.delete()
                 openComic(imported.comic.id, imported.document, imported.publication)
-            } catch (error: Exception) {
+            } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 preparedDocument?.document?.close()
                 staging?.delete()
-                if (rowCreated) recordId?.let { id -> runCatching { libraryRepository.markFailed(id, friendlyError(error)) } }
-                _state.value = _state.value.copy(isImporting = false, isLoading = false, error = friendlyError(error))
+                if (rowCreated) recordId?.let { id -> runCatchingCancellable { libraryRepository.markFailed(id, friendlyError(error)) } }
+                _state.update { it.copy(isImporting = false, isLoading = false, error = friendlyError(error)) }
             }
         }
     }
@@ -480,16 +483,16 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
             PublicationManifestStore.save(installed)
             val coverRelative = installed.coverFile?.let { cover ->
                 val relative = "library/covers/$id.jpg"
-                runCatching { writeCoverThumbnail(cover.readBytes(), File(app.filesDir, relative)) }.getOrNull()
+                runCatchingCancellable { writeCoverThumbnail(cover.readBytes(), File(app.filesDir, relative)) }.getOrNull()
                     ?.let { relative }
             }
             libraryRepository.markReady(id, contentHash, publishedFile.absolutePath, installed.chapters.size, coverPath = coverRelative)
             val comic = libraryRepository.getById(id) ?: error("O registro da estante desapareceu.")
             return ImportResult(comic, null, installed)
-        } catch (error: Exception) {
+        } catch (error: CancellationException) { throw error } catch (error: Exception) {
             publicationStage.deleteRecursively()
             installedRoot?.deleteRecursively()
-            if (rowCreated) recordId?.let { id -> runCatching { libraryRepository.markFailed(id, friendlyError(error)) } }
+            if (rowCreated) recordId?.let { id -> runCatchingCancellable { libraryRepository.markFailed(id, friendlyError(error)) } }
             throw error
         }
     }
@@ -499,7 +502,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
     private fun openComic(id: String, preparedDocument: OpenedPageDocument?, preparedPublication: ImportedPublication?) {
         openJob?.cancel()
         openJob = viewModelScope.launch {
-            _state.value = _state.value.copy(isLoading = true, error = null)
+            _state.update { it.copy(isLoading = true, error = null) }
             var openedDocument = preparedDocument
             try {
                 val comic = libraryRepository.getById(id) ?: error("Este quadrinho não está na estante.")
@@ -539,7 +542,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                         ?.toFloatOrNull()?.coerceIn(1.3f, 2.2f) ?: 1.72f
                     val margins = preferences[stringPreferencesKey("$BookMarginsPrefix${comic.id}")]
                         ?.toFloatOrNull()?.coerceIn(12f, 48f) ?: 26f
-                    val bookmarks = runCatching {
+                    val bookmarks = runCatchingCancellable {
                         val array = org.json.JSONArray(preferences[stringPreferencesKey("$BookmarksPrefix${comic.id}")].orEmpty())
                         (0 until array.length()).map { index ->
                             val item = array.getJSONObject(index)
@@ -583,7 +586,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                     bookHighlightsJob = viewModelScope.launch {
                         bookHighlightRepository.observeForBook(comic.id).collect { highlights ->
                             if (_state.value.publicationId == comic.id) {
-                                _state.value = _state.value.copy(publicationHighlights = highlights)
+                                _state.update { it.copy(publicationHighlights = highlights) }
                             }
                         }
                     }
@@ -606,9 +609,9 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 val page = comic.lastPageIndex.coerceIn(0, indexed.pageCount - 1)
                 val savedPreferences = getApplication<Application>().readerPreferences.data.first()
                 val comicDisplayMode = savedPreferences[stringPreferencesKey("page_display_mode_${comic.id}")]
-                    ?.let { value -> runCatching { PageDisplayMode.valueOf(value) }.getOrNull() }
+                    ?.let { value -> runCatchingCancellable { PageDisplayMode.valueOf(value) }.getOrNull() }
                     ?: savedPreferences[PageDisplayModePreference]?.let { value ->
-                        runCatching { PageDisplayMode.valueOf(value) }.getOrNull()
+                        runCatchingCancellable { PageDisplayMode.valueOf(value) }.getOrNull()
                     }
                     ?: PageDisplayMode.AUTOMATIC
                 val comicSeparateCover = savedPreferences[booleanPreferencesKey("separate_cover_${comic.id}")]
@@ -617,7 +620,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 val comicPanoramasAlone = savedPreferences[booleanPreferencesKey("panoramas_alone_${comic.id}")]
                     ?: savedPreferences[PanoramasAlonePreference]
                     ?: true
-                val pageBookmarks = runCatching {
+                val pageBookmarks = runCatchingCancellable {
                     val array = org.json.JSONArray(savedPreferences[stringPreferencesKey("$BookmarksPrefix${comic.id}")].orEmpty())
                     (0 until array.length()).map { index ->
                         val item = array.getJSONObject(index)
@@ -665,12 +668,12 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 if (guidedModeForDocument) {
                     startAnalysis(indexed, Uri.fromFile(file), fingerprint)
                 }
-            } catch (error: Exception) {
+            } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 if (openedDocument?.document !== pageDocument) openedDocument?.document?.close()
                 closePageDocument()
                 currentComicId = null
                 sourceUri = null
-                _state.value = _state.value.copy(isLoading = false, isImporting = false, error = friendlyError(error))
+                _state.update { it.copy(isLoading = false, isImporting = false, error = friendlyError(error)) }
             } finally {
                 openJob = null
             }
@@ -813,13 +816,13 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
         if (term.isEmpty()) {
             pdfSearchRequestId++
             pdfSearchJob?.cancel()
-            _state.value = _state.value.copy(pdfTextSearchResults = emptyList(), isSearchingPdfText = false, pdfTextSearchError = null)
+            _state.update { it.copy(pdfTextSearchResults = emptyList(), isSearchingPdfText = false, pdfTextSearchError = null) }
             return
         }
         val requestId = ++pdfSearchRequestId
         pdfSearchJob?.cancel()
         val uri = sourceUri
-        _state.value = _state.value.copy(isSearchingPdfText = true, pdfTextSearchResults = emptyList(), pdfTextSearchError = null)
+        _state.update { it.copy(isSearchingPdfText = true, pdfTextSearchResults = emptyList(), pdfTextSearchError = null) }
         pdfSearchJob = viewModelScope.launch {
             try {
                 val results = withContext(Dispatchers.IO) {
@@ -827,15 +830,15 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                     document.searchText(term, shouldContinue = { context.isActive })
                 }
                 if (requestId == pdfSearchRequestId && sourceUri == uri) {
-                    _state.value = _state.value.copy(
+                    _state.update { it.copy(
                         pdfTextSearchResults = results.orEmpty(),
                         isSearchingPdfText = false,
                         pdfTextSearchError = if (results == null) "A busca textual em PDF requer Android 15 ou posterior. PDFs digitalizados também precisam de OCR." else null,
-                    )
+                    ) }
                 }
-            } catch (error: Exception) {
+            } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 if (requestId == pdfSearchRequestId && sourceUri == uri && error !is kotlinx.coroutines.CancellationException) {
-                    _state.value = _state.value.copy(isSearchingPdfText = false, pdfTextSearchError = "Não foi possível buscar o texto deste PDF.")
+                    _state.update { it.copy(isSearchingPdfText = false, pdfTextSearchError = "Não foi possível buscar o texto deste PDF.") }
                 }
             }
         }
@@ -843,11 +846,11 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
 
     fun openPdfTextSearchResult(result: PdfPageDocument.TextSearchResult) {
         goToPage(result.pageIndex)
-        _state.value = _state.value.copy(
+        _state.update { it.copy(
             pageSearchMatches = result.matches.map { bounds ->
                 NormalizedRect.clipped(bounds.left, bounds.top, bounds.right, bounds.bottom)
             }.filterNotNull(),
-        )
+        ) }
     }
 
     fun recordBookProgress(chapterIndex: Int, progression: Float) {
@@ -882,24 +885,24 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
 
     fun setBookFontSize(sizeSp: Float) {
         val size = sizeSp.coerceIn(16f, 32f)
-        _state.value = _state.value.copy(bookFontSizeSp = size)
+        _state.update { it.copy(bookFontSizeSp = size) }
         persistBookSettings()
     }
 
     fun setBookLineSpacing(value: Float) {
         val spacing = value.coerceIn(1.3f, 2.2f)
-        _state.value = _state.value.copy(bookLineSpacing = spacing)
+        _state.update { it.copy(bookLineSpacing = spacing) }
         persistBookSettings()
     }
 
     fun setBookMargins(valueDp: Float) {
         val margins = valueDp.coerceIn(12f, 48f)
-        _state.value = _state.value.copy(bookMarginsDp = margins)
+        _state.update { it.copy(bookMarginsDp = margins) }
         persistBookSettings()
     }
 
     fun setBookColumnMode(mode: BookColumnMode) {
-        _state.value = _state.value.copy(bookColumnMode = mode)
+        _state.update { it.copy(bookColumnMode = mode) }
         persistBookSettings()
     }
 
@@ -1007,7 +1010,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
             createdAt = System.currentTimeMillis(),
         )
         viewModelScope.launch {
-            val saveResult = runCatching {
+            val saveResult = runCatchingCancellable {
                 bookHighlightMutationMutex.withLock {
                     withContext(Dispatchers.IO) { bookHighlightRepository.insert(highlight) }
                 }
@@ -1016,11 +1019,11 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 onFailure = { BookHighlightSaveResult.FAILED }
             )
             if (saveResult == BookHighlightSaveResult.SAVED && _state.value.publicationId == bookId) {
-                _state.value = _state.value.copy(
+                _state.update { it.copy(
                     publicationHighlights = (_state.value.publicationHighlights + highlight)
                         .distinctBy { it.id }
                         .sortedWith(compareBy<BookHighlightEntity> { it.chapterIndex }.thenBy { it.startOffset }),
-                )
+                ) }
             }
             onResult(saveResult)
         }
@@ -1048,7 +1051,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
             if (it.id == highlightId) it.copy(colorId = color.id) else it
         })
         viewModelScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 withContext(Dispatchers.IO) {
                     bookHighlightMutationMutex.withLock { bookHighlightRepository.updateColor(highlightId, bookId, color.id) }
                 }
@@ -1066,7 +1069,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
         val removed = current.publicationHighlights.firstOrNull { it.id == highlightId } ?: return
         _state.value = current.copy(publicationHighlights = current.publicationHighlights.filterNot { it.id == highlightId })
         viewModelScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 bookHighlightMutationMutex.withLock {
                     withContext(Dispatchers.IO) { bookHighlightRepository.delete(highlightId, bookId) }
                 }
@@ -1086,16 +1089,16 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 .sortedWith(compareBy<BookHighlightEntity> { it.chapterIndex }.thenBy { it.startOffset }),
         )
         viewModelScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 bookHighlightMutationMutex.withLock {
                     withContext(Dispatchers.IO) { bookHighlightRepository.insert(highlight) }
                 }
             }.onFailure {
                 if (_state.value.publicationId == highlight.bookId) {
-                    _state.value = _state.value.copy(
+                    _state.update { it.copy(
                         publicationHighlights = _state.value.publicationHighlights.filterNot { it.id == highlight.id },
                         error = "Não foi possível restaurar este grifo.",
-                    )
+                    ) }
                 }
             }
         }
@@ -1103,23 +1106,23 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
 
     private fun restoreHighlightState(bookId: String, highlight: BookHighlightEntity, error: String) {
         if (_state.value.publicationId != bookId) return
-        _state.value = _state.value.copy(
+        _state.update { it.copy(
             publicationHighlights = (_state.value.publicationHighlights + highlight)
                 .distinctBy { it.id }
                 .sortedWith(compareBy<BookHighlightEntity> { it.chapterIndex }.thenBy { it.startOffset }),
             error = error,
-        )
+        ) }
     }
 
     fun openBookHighlight(highlightId: String) {
         val highlight = _state.value.publicationHighlights.firstOrNull { it.id == highlightId } ?: return
         recordBookProgress(highlight.chapterIndex, 0f)
-        _state.value = _state.value.copy(pendingBookHighlight = highlight)
+        _state.update { it.copy(pendingBookHighlight = highlight) }
     }
 
     fun clearPendingBookHighlight(highlightId: String) {
         if (_state.value.pendingBookHighlight?.id == highlightId) {
-            _state.value = _state.value.copy(pendingBookHighlight = null)
+            _state.update { it.copy(pendingBookHighlight = null) }
         }
     }
 
@@ -1141,7 +1144,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                         if (size >= 40) return@forEachIndexed
                         val source = File(root, chapter.href).canonicalFile
                         if (!source.path.startsWith(root.path + File.separator) || !source.isFile) return@forEachIndexed
-                        val text = runCatching { org.jsoup.Jsoup.parse(source, "UTF-8").text() }.getOrNull().orEmpty()
+                        val text = runCatchingCancellable { org.jsoup.Jsoup.parse(source, "UTF-8").text() }.getOrNull().orEmpty()
                         if (text.isEmpty()) return@forEachIndexed
                         val regex = Regex(Regex.escape(term), RegexOption.IGNORE_CASE)
                         var cursor = 0
@@ -1162,7 +1165,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             if (_state.value.publicationId == publicationId) {
-                _state.value = _state.value.copy(publicationSearchResults = results, isSearchingPublication = false)
+                _state.update { it.copy(publicationSearchResults = results, isSearchingPublication = false) }
             }
         }
     }
@@ -1180,7 +1183,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
 
     fun setLibraryStyle(styleId: String) {
         val style = LibraryStyle.fromId(styleId)
-        _state.value = _state.value.copy(libraryStyleId = style.id)
+        _state.update { it.copy(libraryStyleId = style.id) }
         viewModelScope.launch {
             getApplication<Application>().readerPreferences.edit { preferences ->
                 preferences[LibraryStylePreference] = style.id
@@ -1189,7 +1192,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setReaderCanvasBackground(background: ReaderCanvasBackground) {
-        _state.value = _state.value.copy(readerCanvasBackgroundId = background.id)
+        _state.update { it.copy(readerCanvasBackgroundId = background.id) }
         viewModelScope.launch {
             getApplication<Application>().readerPreferences.edit { preferences ->
                 preferences[ReaderCanvasBackgroundPreference] = background.id
@@ -1245,14 +1248,14 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                         ?.let { GuidedPage(it).orderedRegions(_state.value.readingDirection) }.orEmpty()
                 }
                 if (requestId != pageRequestId || sourceUri != currentUri || _state.value.spreadPageIndex != index) return@launch
-                _state.value = _state.value.copy(spreadPageBitmap = loaded, spreadPageRegions = pageRegions)
+                _state.update { it.copy(spreadPageBitmap = loaded, spreadPageRegions = pageRegions) }
                 loaded = null
-            } catch (error: Exception) {
+            } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 if (error !is kotlinx.coroutines.CancellationException && requestId == pageRequestId && sourceUri == currentUri) {
-                    _state.value = _state.value.copy(
+                    _state.update { it.copy(
                         spreadPageBitmap = null,
                         error = "Não foi possível preparar a página dupla. A leitura continua em página única.",
-                    )
+                    ) }
                 }
             } finally {
                 loaded?.takeUnless { it.isRecycled }?.recycle()
@@ -1288,7 +1291,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 val first = readPage(spread.first)
                 val second = try {
                     if (spread.second != null) readPage(spread.second) else null
-                } catch (error: Exception) {
+                } catch (error: CancellationException) { throw error } catch (error: Exception) {
                     first.recycle()
                     throw error
                 }
@@ -1301,13 +1304,13 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 if (requestId != pageRequestId || sourceUri != currentUri || _state.value.pageIndex != pageIndex) {
                     return@launch
                 }
-                _state.value = _state.value.copy(
+                _state.update { it.copy(
                     previousSpreadImages = previousImages,
                     nextSpreadImages = nextImages,
-                )
+                ) }
                 previousImages = null
                 nextImages = null
-            } catch (error: Exception) {
+            } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
             } finally {
                 previousImages?.let { images ->
@@ -1346,7 +1349,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 analysisJob?.cancel()
                 analysisJob = null
-                _state.value = _state.value.copy(isAnalyzing = false, isAnalyzingCurrentPage = false)
+                _state.update { it.copy(isAnalyzing = false, isAnalyzingCurrentPage = false) }
             }
         } else {
             globalGuidedModeEnabled = enabled
@@ -1430,12 +1433,12 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
         analysisJob = viewModelScope.launch {
             val detector = try {
                 withContext(Dispatchers.Default) { OrtBubbleDetector(getApplication()) }
-            } catch (error: Exception) {
+            } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 if (sourceUri == uri) {
-                    _state.value = _state.value.copy(
+                    _state.update { it.copy(
                         isAnalyzing = false,
                         analysisError = "Não foi possível preparar a detecção automática.",
-                    )
+                    ) }
                 }
                 return@launch
             }
@@ -1455,7 +1458,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                     }
                     val detected = cached ?: run {
                         if (_state.value.pageIndex == pageIndex) {
-                            _state.value = _state.value.copy(isAnalyzingCurrentPage = true, analysisError = null)
+                            _state.update { it.copy(isAnalyzingCurrentPage = true, analysisError = null) }
                         }
                         val bytes = withContext(Dispatchers.IO) {
                             currentDocument.readPage(pageIndex, maxDimension = 1600, maxPixels = 2_560_000L)
@@ -1489,14 +1492,14 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                     )
                     if (oldState.pageIndex == pageIndex) focusLastRegionOnPageLoad = false
                 }
-                _state.value = _state.value.copy(isAnalyzing = false, isAnalyzingCurrentPage = false)
-            } catch (error: Exception) {
+                _state.update { it.copy(isAnalyzing = false, isAnalyzingCurrentPage = false) }
+            } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 if (sourceUri == uri && error !is kotlinx.coroutines.CancellationException) {
-                    _state.value = _state.value.copy(
+                    _state.update { it.copy(
                         isAnalyzing = false,
                         isAnalyzingCurrentPage = false,
                         analysisError = "A análise foi interrompida. Tente novamente ao abrir o quadrinho.",
-                    )
+                    ) }
                 }
             } finally {
                 detector.close()
@@ -1507,18 +1510,18 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
 
     fun setSelectionMode(enabled: Boolean) {
         recognitionRequestId++
-        _state.value = _state.value.copy(
+        _state.update { it.copy(
             selectionMode = enabled,
             selection = if (enabled) null else _state.value.selection,
             guidedBitmap = null,
             isPreparingZoom = false,
             recognizedText = null,
-        )
+        ) }
     }
 
     fun setSelection(rect: NormalizedRect) {
         recognitionRequestId++
-        _state.value = _state.value.copy(selection = rect, guidedBitmap = null, recognizedText = null)
+        _state.update { it.copy(selection = rect, guidedBitmap = null, recognizedText = null) }
     }
 
     fun createGuidedZoom() {
@@ -1527,28 +1530,28 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
         val rect = current.selection ?: return
         val requestId = pageRequestId
         viewModelScope.launch {
-            _state.value = _state.value.copy(isPreparingZoom = true, error = null)
+            _state.update { it.copy(isPreparingZoom = true, error = null) }
             try {
                 val crop = withContext(Dispatchers.Default) { crop(bitmap, rect) }
                 if (requestId == pageRequestId && _state.value.bitmap === bitmap) {
-                    _state.value = _state.value.copy(
+                    _state.update { it.copy(
                         guidedBitmap = crop,
                         isPreparingZoom = false,
                         selectionMode = false,
-                    )
+                    ) }
                 } else {
                     crop.recycle()
                 }
-            } catch (error: Exception) {
+            } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 if (requestId == pageRequestId) {
-                    _state.value = _state.value.copy(isPreparingZoom = false, error = friendlyError(error))
+                    _state.update { it.copy(isPreparingZoom = false, error = friendlyError(error)) }
                 }
             }
         }
     }
 
     fun exitGuidedZoom() {
-        _state.value = _state.value.copy(guidedBitmap = null, isRecognizing = false, recognizedText = null)
+        _state.update { it.copy(guidedBitmap = null, isRecognizing = false, recognizedText = null) }
     }
 
     fun recognizeSelection() {
@@ -1559,24 +1562,24 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
         val requestId = ++recognitionRequestId
         val currentPageRequestId = pageRequestId
         viewModelScope.launch {
-            _state.value = _state.value.copy(isRecognizing = true, error = null)
+            _state.update { it.copy(isRecognizing = true, error = null) }
             var temporaryCrop: Bitmap? = null
             try {
                 val target = cropToRead ?: withContext(Dispatchers.Default) { crop(bitmap, rect) }
                     .also { temporaryCrop = it }
                 val result = recognizeText(target)
                 if (requestId != recognitionRequestId || currentPageRequestId != pageRequestId) return@launch
-                _state.value = _state.value.copy(
+                _state.update { it.copy(
                     isRecognizing = false,
                     selectionMode = false,
                     recognizedText = result.ifBlank { "Não encontrei texto nessa região." },
-                )
-            } catch (error: Exception) {
+                ) }
+            } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 if (requestId == recognitionRequestId && currentPageRequestId == pageRequestId) {
-                    _state.value = _state.value.copy(
+                    _state.update { it.copy(
                         isRecognizing = false,
                         error = "Não foi possível reconhecer o texto. Tente selecionar uma área maior.",
-                    )
+                    ) }
                 }
             } finally {
                 temporaryCrop?.recycle()
@@ -1593,7 +1596,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
         spreadPageJob?.cancel()
         val requestId = ++pageRequestId
         pageJob = viewModelScope.launch {
-            _state.value = _state.value.copy(
+            _state.update { it.copy(
                 isLoading = true,
                 selectionMode = false,
                 selection = null,
@@ -1605,7 +1608,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 isRecognizing = false,
                 recognizedText = null,
                 error = null,
-            )
+            ) }
             recognitionRequestId++
             try {
                 val bitmap = withContext(Dispatchers.IO) {
@@ -1628,7 +1631,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
                 getApplication<Application>().readerPreferences.edit { it[LastPageIndex] = index }
-                _state.value = _state.value.copy(
+                _state.update { it.copy(
                     isLoading = false,
                     pageIndex = index,
                     lastReadPage = index,
@@ -1649,7 +1652,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                         else -> preferredRegionIndex.coerceIn(0, regions.lastIndex)
                     },
                     isAnalyzingCurrentPage = regions == null,
-                )
+                ) }
                 currentComicId?.let { comicId ->
                     val loadedState = _state.value
                     libraryRepository.recordOpened(
@@ -1665,9 +1668,9 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                     preferredRegionIndex = _state.value.activeRegionIndex.coerceAtLeast(0)
                     focusLastRegionOnPageLoad = false
                 }
-            } catch (error: Exception) {
+            } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 if (requestId == pageRequestId && sourceUri == currentUri) {
-                    _state.value = _state.value.copy(isLoading = false, error = friendlyError(error))
+                    _state.update { it.copy(isLoading = false, error = friendlyError(error)) }
                 }
             } finally {
                 if (requestId == pageRequestId) pageJob = null
@@ -1703,12 +1706,12 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                 if (requestId != pageRequestId || sourceUri != uri || _state.value.pageIndex != pageIndex) {
                     return@launch
                 }
-                _state.value = _state.value.copy(
+                _state.update { it.copy(
                     previousPageBitmap = previous,
                     nextPageBitmap = next,
                     previousPageRegions = previousRegions,
                     nextPageRegions = nextRegions,
-                )
+                ) }
                 previous = null
                 next = null
             } finally {
@@ -1731,7 +1734,7 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
         val current = pageDocument ?: return
         pageDocument = null
         // PdfRenderer.close waits for in-flight renders; never run that on the main thread.
-        documentCloseScope.launch { runCatching { current.close() } }
+        documentCloseScope.launch { runCatchingCancellable { current.close() } }
     }
 
     override fun onCleared() {
