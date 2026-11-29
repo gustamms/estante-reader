@@ -847,9 +847,9 @@ private class BookWebViewClient(
         val key = "${file.path}:${file.lastModified()}:${file.length()}"
         synchronized(sanitizedDocuments) { sanitizedDocuments[key] }?.let { return it }
         val html = EpubImporter.sanitizeHtml(file.readText(Charsets.UTF_8))
-        // Chapters are served in standards mode; older imports may lack a doctype.
-        val withDoctype = if (html.trimStart().startsWith("<!doctype", ignoreCase = true)) html else "<!doctype html>\n$html"
-        val bytes = withDoctype.toByteArray(Charsets.UTF_8)
+        // Always lead with our doctype: standards mode is required for viewport sizing and horizontal
+        // page overflow. A book's own legacy doctype (e.g. HTML 4.01 without a system id) would trigger quirks mode.
+        val bytes = ("<!doctype html>\n$html").toByteArray(Charsets.UTF_8)
         synchronized(sanitizedDocuments) { sanitizedDocuments[key] = bytes }
         return bytes
     }

@@ -563,8 +563,9 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                         pageCount = publication.chapters.size,
                         pageIndex = chapterIndex,
                         lastReadPage = chapterIndex,
-                        readingDirection = globalReadingDirection,
-                        guidedModeEnabled = globalGuidedModeEnabled,
+                        // The comic direction is a comic setting: books stay left-to-right, as before, because
+                        // the reader has no direction control for them and edge taps would silently invert.
+                        readingDirection = ReadingDirection.LEFT_TO_RIGHT,
                         libraryStyleId = _state.value.libraryStyleId,
                         readerCanvasBackgroundId = background.id,
                         publicationFormatId = publication.formatId,
