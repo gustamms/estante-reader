@@ -11,5 +11,6 @@ enum class BookHighlightColor(val id: String, val label: String, val hex: String
     companion object {
         val default: BookHighlightColor = AMBER
         fun fromId(id: String?): BookHighlightColor = entries.firstOrNull { it.id == id } ?: default
+        fun isValidId(id: String?): Boolean = entries.any { it.id == id }
     }
 }

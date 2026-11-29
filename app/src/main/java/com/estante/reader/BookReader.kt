@@ -1,5 +1,6 @@
 package com.estante.reader
 
+import com.estante.reader.core.publication.BookHighlightColor
 import android.app.Activity
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
@@ -696,7 +697,7 @@ private class BookSelectionBridge(
 
     @JavascriptInterface fun onRemoveHighlight(id: String) { if (id.length <= 64) removeHighlight(id) }
     @JavascriptInterface fun onChangeHighlightColor(id: String, color: String) {
-        if (id.length <= 64 && color in setOf("yellow", "green", "blue", "pink")) changeHighlightColor(id, color)
+        if (id.length <= 64 && BookHighlightColor.isValidId(color)) changeHighlightColor(id, color)
     }
     @JavascriptInterface fun onCopyText(text: String) { if (text.length <= 5000) copyText(text) }
     @JavascriptInterface fun onSelectionHasHighlight(hasHighlight: Boolean) { selectionHasHighlight(hasHighlight) }
@@ -779,8 +780,8 @@ internal class ReaderWebView(
                         return true
                     }
                     SELECTION_ACTION_REMOVE -> "window.estanteRemoveSelectedHighlight?.()"
-                    in SELECTION_ACTION_COLOR_BASE until SELECTION_ACTION_COLOR_BASE + 4 ->
-                        "window.estanteChangeSelectedHighlightColor?.(${org.json.JSONObject.quote(listOf("yellow", "green", "blue", "pink")[item.itemId - SELECTION_ACTION_COLOR_BASE])})"
+                    in SELECTION_ACTION_COLOR_BASE until SELECTION_ACTION_COLOR_BASE + BookHighlightColor.entries.size ->
+                        "window.estanteChangeSelectedHighlightColor?.(${org.json.JSONObject.quote(BookHighlightColor.entries[item.itemId - SELECTION_ACTION_COLOR_BASE].id)})"
                     else -> return original.onActionItemClicked(mode, item)
                 }
                 evaluateJavascript(action, null)
@@ -804,8 +805,8 @@ internal class ReaderWebView(
         menu.add(android.view.Menu.NONE, SELECTION_ACTION_COPY, 0, "Copiar")
         menu.add(android.view.Menu.NONE, SELECTION_ACTION_HIGHLIGHT, 1, "Grifar seleção").isEnabled = pendingHighlightRequestId == null
         val colors = menu.addSubMenu(android.view.Menu.NONE, SELECTION_ACTION_COLORS, 2, "Mudar cor do grifo")
-        listOf("Amarelo", "Verde", "Azul", "Rosa").forEachIndexed { index, label ->
-            colors.add(android.view.Menu.NONE, SELECTION_ACTION_COLOR_BASE + index, index, label)
+        BookHighlightColor.entries.forEachIndexed { index, color ->
+            colors.add(android.view.Menu.NONE, SELECTION_ACTION_COLOR_BASE + index, index, color.label)
         }
         menu.add(android.view.Menu.NONE, SELECTION_ACTION_REMOVE, 3, "Remover grifo")
         menu.findItem(SELECTION_ACTION_REMOVE).isVisible = selectedTextHasHighlight

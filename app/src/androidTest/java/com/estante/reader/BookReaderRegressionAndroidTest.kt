@@ -75,7 +75,7 @@ class BookReaderRegressionAndroidTest {
             h.js("window.EstanteHighlights={onHighlightVisible:function(){},onTextSelection:function(){}};estanteRestoreProgress(0)")
             val quote = org.json.JSONTokener(h.js("document.body.textContent.slice(5000,5020)")).nextValue().toString()
             val highlight = com.estante.reader.core.data.BookHighlightEntity(
-                "test-highlight", "test", 0, "chapter.html", 5000, 5020, quote, "", "", "yellow", 0L,
+                "test-highlight", "test", 0, "chapter.html", 5000, 5020, quote, "", "", "amber", 0L,
             )
             h.focusHighlight(highlight)
             assertTrue("Highlight navigation must keep the target page visible", h.js("document.getElementById('estante-pages').scrollLeft").toDouble() > 0)
@@ -489,7 +489,7 @@ class BookReaderRegressionAndroidTest {
                             fontSizeSp = 28f, lineSpacing = 1.72f, marginsDp = 26f,
                             columnMode = if (double) com.estante.reader.core.publication.BookColumnMode.DOUBLE else com.estante.reader.core.publication.BookColumnMode.SINGLE,
                             background = ReaderCanvasBackground.PAPER, capabilities = book.capabilities,
-                            bookmarks = emptyList(), highlights = displayedHighlights, highlightColorId = "yellow",
+                            bookmarks = emptyList(), highlights = displayedHighlights, highlightColorId = "amber",
                             pendingHighlight = null, searchResults = emptyList(), isSearching = false,
                             onClose = {}, onProgress = { c, p -> chapter = c; progress = p; publicationPosition = c to p },
                             onFontSizeChange = {}, onLineSpacingChange = {}, onMarginsChange = {},
