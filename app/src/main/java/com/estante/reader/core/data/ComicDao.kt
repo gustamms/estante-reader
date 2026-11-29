@@ -1,9 +1,8 @@
 package com.estante.reader.core.data
 
 import androidx.room.Dao
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -24,7 +23,8 @@ interface ComicDao {
     @Query("SELECT * FROM comic_publications WHERE sourceUri = :sourceUri LIMIT 1")
     suspend fun findBySourceUri(sourceUri: String): ComicEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    /** Atualiza a linha existente sem apagá-la: REPLACE apagaria a linha e o CASCADE levaria os grifos junto. */
+    @Upsert
     suspend fun upsert(comic: ComicEntity)
 
     @Query(

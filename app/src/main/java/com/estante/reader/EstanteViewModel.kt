@@ -21,6 +21,8 @@ import com.estante.reader.core.data.ComicEntity
 import com.estante.reader.core.data.ComicFormat
 import com.estante.reader.core.data.ComicImportState
 import com.estante.reader.core.data.ComicLibraryRepository
+import com.estante.reader.core.data.ImportTarget
+import com.estante.reader.core.data.resolveImportTarget
 import com.estante.reader.core.data.BookHighlightEntity
 import com.estante.reader.core.data.BookHighlightRepository
 import com.estante.reader.core.guided.GuidedRegion
@@ -346,16 +348,15 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                     val extension = format.name.lowercase()
                     val target = File(comicsDir, hash + "." + extension)
                     val priorByUri = libraryRepository.findBySourceUri(uri)
-                    val id = priorByUri?.takeIf { it.contentHash == null }?.id ?: hash
+                    val importTarget = resolveImportTarget(priorByUri, hash)
+                    val id = importTarget.id
                     recordId = id
                     val managed = if (target.exists()) target else File(comicsDir, id + "." + extension)
                     val coverRelative = "library/covers/" + id + ".jpg"
                     val coverFile = File(app.filesDir, coverRelative)
-                    if (priorByUri == null) {
-                        libraryRepository.beginImport(id, title, displayName, format, uri, managed.absolutePath)
-                    } else {
-                        libraryRepository.upsert(
-                            priorByUri.copy(
+                    when (importTarget) {
+                        is ImportTarget.UpdateLegacy -> libraryRepository.upsert(
+                            importTarget.prior.copy(
                                 contentHash = null,
                                 title = title,
                                 displayName = displayName,
@@ -367,6 +368,8 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                                 coverPath = null,
                             ),
                         )
+                        is ImportTarget.CreateNew ->
+                            libraryRepository.beginImport(id, title, displayName, format, uri, managed.absolutePath)
                     }
                     rowCreated = true
                     if (!target.exists() && !stage.renameTo(target)) {
@@ -419,16 +422,15 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
             val parsed = importer.import(stage, publicationStage, title)
             val format = ComicFormat.valueOf(parsed.formatId)
             val priorByUri = libraryRepository.findBySourceUri(sourceUri)
-            val id = priorByUri?.takeIf { it.contentHash == null }?.id ?: contentHash
+            val importTarget = resolveImportTarget(priorByUri, contentHash)
+            val id = importTarget.id
             recordId = id
             val comicsDir = File(app.filesDir, "library/comics").apply { if (!exists() && !mkdirs()) error("Não foi possível guardar o livro.") }
             val extension = format.name.lowercase()
             val contentTarget = File(comicsDir, "$contentHash.$extension")
             val managed = if (contentTarget.exists()) contentTarget else File(comicsDir, "$id.$extension")
-            if (priorByUri == null) {
-                libraryRepository.beginImport(id, parsed.title, displayName, format, sourceUri, managed.absolutePath)
-            } else {
-                libraryRepository.upsert(priorByUri.copy(
+            when (importTarget) {
+                is ImportTarget.UpdateLegacy -> libraryRepository.upsert(importTarget.prior.copy(
                     contentHash = null,
                     title = parsed.title,
                     displayName = displayName,
@@ -439,6 +441,8 @@ class EstanteViewModel(application: Application) : AndroidViewModel(application)
                     pageCount = 0,
                     coverPath = null,
                 ))
+                is ImportTarget.CreateNew ->
+                    libraryRepository.beginImport(id, parsed.title, displayName, format, sourceUri, managed.absolutePath)
             }
             rowCreated = true
             if (!contentTarget.exists() && !stage.renameTo(contentTarget)) error("Não foi possível guardar o livro importado.")
