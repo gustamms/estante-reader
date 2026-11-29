@@ -68,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -1245,24 +1246,29 @@ private fun PageCanvas(
     DisposableEffect(pageIndex) {
         onDispose { if (pageIndex >= 0) onZoomStateChange(pageIndex, false) }
     }
+    // Gestures are keyed on bitmap and regions only; reading these delegates keeps them current without restarting input.
+    val currentOnChooseRegion by rememberUpdatedState(onChooseRegion)
+    val currentOnBackgroundTap by rememberUpdatedState(onBackgroundTap)
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
+    val currentOnRegionSelected by rememberUpdatedState(onRegionSelected)
     BoxWithConstraints(
         modifier = modifier
             .pointerInput(bitmap, regions, selectionMode) {
                 if (selectionMode) return@pointerInput
                 detectTapGestures(
-                    onLongPress = { onLongPress() },
+                    onLongPress = { currentOnLongPress() },
                     onTap = { point ->
                         val normalized = toNormalized(point, size, bitmap.width, bitmap.height)
                         if (normalized == null) {
-                            onBackgroundTap(point, IntSize(size.width, size.height))
+                            currentOnBackgroundTap(point, IntSize(size.width, size.height))
                             return@detectTapGestures
                         }
                         val hit = regions.indices.reversed().firstOrNull { index ->
                             val rect = regions[index].bounds
                             normalized.first in rect.left..rect.right && normalized.second in rect.top..rect.bottom
                         }
-                        if (hit != null) onChooseRegion(hit)
-                        else onBackgroundTap(point, IntSize(size.width, size.height))
+                        if (hit != null) currentOnChooseRegion(hit)
+                        else currentOnBackgroundTap(point, IntSize(size.width, size.height))
                     },
                 )
             }
@@ -1287,7 +1293,7 @@ private fun PageCanvas(
                         )
                     },
                     onDragEnd = {
-                        dragPreview?.let(onRegionSelected)
+                        dragPreview?.let(currentOnRegionSelected)
                         dragStart = null
                         dragPreview = null
                     },
@@ -1415,10 +1421,11 @@ private fun BubbleLensOverlay(
     val sourceRight = (marginRect.right * imageWidth).toInt().coerceIn(sourceLeft + 1, imageWidth)
     val sourceBottom = (marginRect.bottom * imageHeight).toInt().coerceIn(sourceTop + 1, imageHeight)
 
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
     Box(
         modifier = modifier
-            .pointerInput(bounds, onDismiss) {
-                detectTapGestures { onDismiss() }
+            .pointerInput(bounds) {
+                detectTapGestures { currentOnDismiss() }
             }
             .offset(with(density) { leftPx.toDp() }, with(density) { topPx.toDp() })
             .size(with(density) { lensWidthPx.toDp() }, with(density) { lensHeightPx.toDp() })
