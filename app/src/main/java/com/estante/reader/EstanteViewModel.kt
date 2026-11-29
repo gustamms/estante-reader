@@ -76,9 +76,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-private val Application.readerPreferences by preferencesDataStore(name = "reader_preferences")
-private val LastDocumentUri = stringPreferencesKey("last_document_uri")
-private val LastPageIndex = intPreferencesKey("last_page_index")
+internal val Application.readerPreferences by preferencesDataStore(name = "reader_preferences")
+internal val LastDocumentUri = stringPreferencesKey("last_document_uri")
+internal val LastPageIndex = intPreferencesKey("last_page_index")
 private val LastRegionIndex = intPreferencesKey("last_region_index")
 private val ReadingDirectionPreference = stringPreferencesKey("reading_direction")
 private val PageDisplayModePreference = stringPreferencesKey("page_display_mode")

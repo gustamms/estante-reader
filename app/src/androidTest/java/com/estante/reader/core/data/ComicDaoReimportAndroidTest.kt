@@ -91,8 +91,8 @@ class ComicDaoReimportAndroidTest {
     )
 
     private companion object {
-        const val HASH_OLD = "a".repeat(64)
-        const val HASH_NEW = "b".repeat(64)
+        val HASH_OLD = "a".repeat(64)
+        val HASH_NEW = "b".repeat(64)
         const val HIGHLIGHT_ID = "highlight-1"
     }
 }

@@ -24,6 +24,8 @@ import com.estante.reader.core.data.ComicDatabase
 import com.estante.reader.core.data.ComicEntity
 import com.estante.reader.core.data.ComicFormat
 import com.estante.reader.core.data.ComicImportState
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.edit
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -235,6 +237,12 @@ class BookReaderRegressionAndroidTest {
             source.copyTo(managedFile, overwrite = true)
             val database = ComicDatabase.getInstance(context)
             val highlightRepository = BookHighlightRepository(database.bookHighlightDao())
+            // Opening a book records it as "last read" in DataStore, which the next app launch would migrate
+            // into a stray shelf entry; remember the user's pointer so the test can restore it.
+            val readerPreferences = (context.applicationContext as android.app.Application).readerPreferences
+            val priorPreferences = runBlocking { readerPreferences.data.first() }
+            val priorLastUri = priorPreferences[LastDocumentUri]
+            val priorLastPage = priorPreferences[LastPageIndex]
             runBlocking {
                 database.comicDao().upsert(
                     ComicEntity(
@@ -312,7 +320,7 @@ class BookReaderRegressionAndroidTest {
                     val savedSelection = h.savedSelections.last()
                     assertEquals(selected.getString("text"), savedSelection[1])
                     assertEquals(selected.getString("text").length, (savedSelection[3] as Int) - (savedSelection[2] as Int))
-                    assertEquals("true", h.js("getSelection().isCollapsed"))
+                    h.awaitJs("getSelection().isCollapsed")
                     val persisted = runBlocking {
                         withTimeout(20_000) {
                             highlightRepository.observeForBook(integrationBookId).first { it.size == (if (double) 2 else 1) }
@@ -389,6 +397,27 @@ class BookReaderRegressionAndroidTest {
                 val saved = runBlocking { highlightRepository.observeForBook(integrationBookId).first() }
                 saved.forEach { highlight -> runBlocking { highlightRepository.delete(highlight.id, integrationBookId) } }
                 runBlocking { database.comicDao().deleteById(integrationBookId) }
+                runBlocking {
+                    readerPreferences.edit { prefs ->
+                        if (priorLastUri != null) prefs[LastDocumentUri] = priorLastUri else prefs.remove(LastDocumentUri)
+                        if (priorLastPage != null) prefs[LastPageIndex] = priorLastPage else prefs.remove(LastPageIndex)
+                    }
+                }
+                // A legacy migration (if one ever ran) keys the row by source URI instead of the test id.
+                runBlocking {
+                    database.comicDao().findBySourceUri(android.net.Uri.fromFile(managedFile).toString())
+                        ?.let { database.comicDao().deleteById(it.id) }
+                }
+                File(context.filesDir, "library/covers/$integrationBookId.jpg").delete()
+                runBlocking {
+                    readerPreferences.edit { prefs ->
+                        if (priorLastUri != null) prefs[LastDocumentUri] = priorLastUri else prefs.remove(LastDocumentUri)
+                        if (priorLastPage != null) prefs[LastPageIndex] = priorLastPage else prefs.remove(LastPageIndex)
+                    }
+                }
+                // Legacy migration (if it ever ran) keys the row by source URI rather than by the test id.
+                runBlocking { database.comicDao().findBySourceUri(android.net.Uri.fromFile(managedFile).toString())?.let { database.comicDao().deleteById(it.id) } }
+                File(context.filesDir, "library/covers/$integrationBookId.jpg").delete()
                 managedFile.delete()
                 File(context.filesDir, "library/publications/$integrationBookId").deleteRecursively()
             }
