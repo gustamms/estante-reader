@@ -73,6 +73,7 @@ import com.estante.reader.core.publication.PublicationChapter
 import com.estante.reader.core.publication.PublicationCapabilities
 import com.estante.reader.core.publication.PublicationSearchResult
 import com.estante.reader.core.publication.BookColumnMode
+import com.estante.reader.core.publication.EpubImporter
 import com.estante.reader.core.publication.PublicationResourceMimeType
 import com.estante.reader.core.publication.publicationGlobalProgress
 import com.estante.reader.core.publication.publicationLocationAtProgress
@@ -225,6 +226,9 @@ internal fun BookReaderScreen(
                 settings.builtInZoomControls = false
                 settings.displayZoomControls = false
                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                settings.setGeolocationEnabled(false)
+                settings.javaScriptCanOpenWindowsAutomatically = false
+                settings.setSupportMultipleWindows(false)
                 addJavascriptInterface(BookProgressBridge(
                     report = { reportedChapter, value -> post {
                         if (reportedChapter == latestChapterIndex && pageTurn.turn == null) {
@@ -704,6 +708,10 @@ private class BookSelectionBridge(
 }
 
 private const val SELECTION_ACTION_COPY = 7101
+private const val SANITIZED_DOCUMENT_CACHE_SIZE = 4
+private const val READER_CONTENT_SECURITY_POLICY =
+    "default-src 'none'; img-src https://reader.estante.local data:; style-src https://reader.estante.local 'unsafe-inline'; " +
+        "font-src https://reader.estante.local; media-src https://reader.estante.local; script-src 'none'"
 private const val SELECTION_ACTION_HIGHLIGHT = 7102
 private const val SELECTION_ACTION_COLORS = 7103
 private const val SELECTION_ACTION_REMOVE = 7104
@@ -831,6 +839,20 @@ private class BookWebViewClient(
 ) : WebViewClient() {
     private val prefix = "/book/$bookId/"
     private val canonicalRoot = root.canonicalFile
+    private val sanitizedDocuments = object : java.util.LinkedHashMap<String, ByteArray>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > SANITIZED_DOCUMENT_CACHE_SIZE
+    }
+
+    private fun sanitizedDocument(file: File): ByteArray {
+        val key = "${file.path}:${file.lastModified()}:${file.length()}"
+        synchronized(sanitizedDocuments) { sanitizedDocuments[key] }?.let { return it }
+        val html = EpubImporter.sanitizeHtml(file.readText(Charsets.UTF_8))
+        // Chapters are served in standards mode; older imports may lack a doctype.
+        val withDoctype = if (html.trimStart().startsWith("<!doctype", ignoreCase = true)) html else "<!doctype html>\n$html"
+        val bytes = withDoctype.toByteArray(Charsets.UTF_8)
+        synchronized(sanitizedDocuments) { sanitizedDocuments[key] = bytes }
+        return bytes
+    }
 
     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest): WebResourceResponse? {
         val uri = request.url
@@ -845,12 +867,12 @@ private class BookWebViewClient(
         }
         val mimeType = PublicationResourceMimeType.resolve(relative, chapters)
         return runCatching {
-            // Standards mode is required for viewport sizing and horizontal page overflow.
-            // This also repairs chapters imported by older versions without a doctype.
-            val content = if (mimeType == "text/html") {
-                java.io.SequenceInputStream("<!doctype html>\n".byteInputStream(), file.inputStream())
+            // The CSP blocks scripts in every reader resource, including SVG, which Jsoup would corrupt.
+            val headers = mapOf("Content-Security-Policy" to READER_CONTENT_SECURITY_POLICY)
+            val content: java.io.InputStream = if (mimeType == "text/html" || mimeType == "application/xhtml+xml") {
+                java.io.ByteArrayInputStream(sanitizedDocument(file))
             } else file.inputStream()
-            WebResourceResponse(mimeType, "UTF-8", content)
+            WebResourceResponse(mimeType, "UTF-8", 200, "OK", headers, content)
         }.getOrElse { response("text/plain", "Não foi possível carregar este recurso.", 404) }
     }
 
@@ -859,11 +881,13 @@ private class BookWebViewClient(
         if (uri.host != "reader.estante.local") return true
         val relative = runCatching { URLDecoder.decode(uri.encodedPath.orEmpty().removePrefix(prefix).replace("+", "%2B"), "UTF-8") }.getOrDefault("")
         val chapter = chapters.indexOfFirst { it.href == relative }
-        if (chapter >= 0 && chapter != currentChapter()) {
+        // Only spine chapters are navigable. Other files in the book, even if served, must not become pages.
+        if (chapter < 0 || !uri.encodedPath.orEmpty().startsWith(prefix)) return true
+        if (chapter != currentChapter()) {
             onNavigate(chapter)
             return true
         }
-        return !uri.encodedPath.orEmpty().startsWith(prefix)
+        return false
     }
 
     override fun onPageFinished(view: WebView?, url: String?) {
